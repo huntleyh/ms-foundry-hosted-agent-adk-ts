@@ -1,0 +1,47 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
+# Used by: azd deploy  (deploy to Foundry Agent Service)
+#          azd ai agent run  (run locally via Foundry Toolkit)
+#          Foundry Toolkit VS Code extension  (Deploy Hosted Agent wizard)
+#
+# Required azd env vars (set via `azd env set` or pipeline variables):
+#   AZURE_SUBSCRIPTION_ID              - target subscription
+#   AZURE_RESOURCE_GROUP               - rg-aifoundry9263
+#   AZURE_AI_PROJECT_ENDPOINT          - https://aifoundry9263.services.ai.azure.com/api/projects/agent-project
+#   AZURE_AI_PROJECT_ID                - ARM resource ID of the project
+#   AZURE_CONTAINER_REGISTRY_ENDPOINT  - acragentfzu5sn.azurecr.io
+#   FOUNDRY_PROJECT_ENDPOINT           - same as AZURE_AI_PROJECT_ENDPOINT
+#   AZURE_API_BASE                     - https://aifoundry9263.openai.azure.com/
+#   AZURE_API_VERSION                  - 2024-12-01-preview
+#   AZURE_DEPLOYMENT_NAME              - gpt-4.1
+
+requiredVersions:
+  extensions:
+    azure.ai.agents: '>=1.0.0-beta.4'
+
+name: greeting-agent
+services:
+  greeting-agent:
+    host: azure.ai.agent
+    project: .
+    docker:
+      path: Dockerfile
+      registry: ${AZURE_CONTAINER_REGISTRY_ENDPOINT}
+    kind: hosted
+    name: greeting-agent
+    protocols:
+      - protocol: responses
+        version: 1.0.0
+    environmentVariables:
+      - name: AZURE_API_BASE
+        value: ${AZURE_API_BASE}
+      - name: AZURE_API_VERSION
+        value: ${AZURE_API_VERSION}
+      - name: AZURE_DEPLOYMENT_NAME
+        value: ${AZURE_DEPLOYMENT_NAME}
+    container:
+      resources:
+        cpu: '0.5'
+        memory: 1Gi
+
+infra:
+  provider: microsoft.foundry

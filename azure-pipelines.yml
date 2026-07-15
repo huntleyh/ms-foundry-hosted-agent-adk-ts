@@ -1,0 +1,110 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Hosted Agent CI/CD — TypeScript (ms-foundry-hosted-agent-adk-ts)
+#
+#   a) TypeScript compile check  — npm ci && npm run build (fast fail)
+#   b) Build & deploy            — azd deploy builds the container via ACR
+#                                  Tasks, pushes it, and registers a new
+#                                  Foundry hosted agent version
+#
+# Pre-requisites (one-time setup):
+#   1. Create an Azure Resource Manager service connection in ADO named
+#      "foundry-deploy"  (Project Settings → Service connections).
+#      The service principal needs:
+#        • AcrPush on acragentfzu5sn
+#        • Cognitive Services Contributor on the aifoundry9263 account
+#
+#   2. One-time role assignment for the agent's managed identity (only needed
+#      after the very first deployment or if the agent was deleted):
+#        az role assignment create \
+#          --assignee-object-id <instance_identity_principal_id> \
+#          --assignee-principal-type ServicePrincipal \
+#          --role "Cognitive Services OpenAI User" \
+#          --scope <foundry_account_resource_id>
+# ─────────────────────────────────────────────────────────────────────────────
+
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    exclude:
+      - '*.md'
+      - '.env*'
+      - 'azure-pipelines.yml'
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  serviceConnection: foundry-deploy
+  acrRegistry: acragentfzu5sn
+  agentImageName: greeting-agent
+  foundryResourceGroup: rg-aifoundry9263
+  foundryAccountId: /subscriptions/3ce66af2-55dc-48a9-8498-d973bda26aa5/resourceGroups/rg-aifoundry9263/providers/Microsoft.CognitiveServices/accounts/aifoundry9263
+  foundryProjectEndpoint: https://aifoundry9263.services.ai.azure.com/api/projects/agent-project
+  # Azure OpenAI settings injected into the container via the Foundry agent definition
+  azureApiBase: https://aifoundry9263.openai.azure.com/
+  azureApiVersion: 2024-12-01-preview
+  azureDeploymentName: gpt-4.1
+
+stages:
+
+- stage: DeployHostedAgent
+  displayName: 'Build & deploy TypeScript hosted agent'
+  jobs:
+    - job: BuildAndDeploy
+      displayName: 'Compile → push to ACR → deploy to Foundry'
+      steps:
+        - checkout: self
+          displayName: 'Checkout ms-foundry-hosted-agent-adk-ts'
+
+        # ── a) TypeScript compile check ──────────────────────────────────────
+        - task: NodeTool@0
+          displayName: 'Use Node.js 22'
+          inputs:
+            versionSpec: '22.x'
+
+        - script: npm ci
+          displayName: 'Install npm dependencies'
+
+        - script: npm run build
+          displayName: 'Compile TypeScript (tsc)'
+          # Fails the pipeline immediately if any type errors are present,
+          # before spending time on the Docker build or ACR push.
+
+        # ── b) Build container, push to ACR & register with Foundry (azd) ────
+        - task: AzureCLI@2
+          displayName: 'azd deploy — build image, push to ACR, register with Foundry'
+          inputs:
+            azureSubscription: $(serviceConnection)
+            scriptType: bash
+            scriptLocation: inlineScript
+            addSpnToEnvironment: true
+            inlineScript: |
+              # Install azd and the Foundry extension
+              curl -fsSL https://aka.ms/install-azd.sh | bash
+              azd ext install microsoft.foundry
+
+              # Authenticate azd with the pipeline service principal
+              azd auth login \
+                --client-id     "$servicePrincipalId" \
+                --client-secret "$servicePrincipalKey" \
+                --tenant-id     "$tenantId"
+
+              # Point azd at the existing subscription / resource group
+              SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+              azd env new ci --no-prompt
+              azd env set AZURE_SUBSCRIPTION_ID                "$SUBSCRIPTION_ID"
+              azd env set AZURE_RESOURCE_GROUP                 "$(foundryResourceGroup)"
+              azd env set AZURE_AI_PROJECT_ENDPOINT            "$(foundryProjectEndpoint)"
+              azd env set AZURE_AI_PROJECT_ID                  "$(foundryAccountId)/projects/agent-project"
+              azd env set AZURE_CONTAINER_REGISTRY_ENDPOINT   "$(acrRegistry).azurecr.io"
+              azd env set FOUNDRY_PROJECT_ENDPOINT             "$(foundryProjectEndpoint)"
+              # Azure OpenAI settings injected into the container
+              azd env set AZURE_API_BASE               "$(azureApiBase)"
+              azd env set AZURE_API_VERSION            "$(azureApiVersion)"
+              azd env set AZURE_DEPLOYMENT_NAME        "$(azureDeploymentName)"
+
+              # Deploy: azd reads azure.yaml, builds & pushes the image via
+              # ACR Tasks, then registers the new version with Foundry.
+              AZD_SKIP_FIRST_RUN=true azd deploy
